@@ -1,0 +1,16 @@
+# ESP-NOW receiver - main component (PlatformIO / ESP-IDF)
+idf_component_register(
+    SRCS
+        "main.c"
+        "espnow_rx.c"
+        "pwm_out.c"
+        "storage.c"
+    INCLUDE_DIRS "."
+    REQUIRES
+        nvs_flash
+        esp_wifi
+        esp_event
+        esp_netif
+        esp_timer
+        driver
+)
