@@ -2,15 +2,12 @@
 
 #include <string.h>
 
-#include "esp_log.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 
 #define STORAGE_NS "espnow_rx"
 #define KEY_BIND "bind"
 #define KEY_FS "failsafe"
-
-static const char *TAG = "storage";
 
 esp_err_t storage_init(void)
 {
