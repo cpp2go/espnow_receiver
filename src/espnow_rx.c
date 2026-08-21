@@ -194,6 +194,19 @@ static void handle_data(const rx_event_t *evt)
     }
     pwm_out_set_channels(servo_us, PWM_CHANNEL_COUNT);
 
+    /* throttled log so received channel data is visible (~1 s @ 20 ms/frame) */
+    if ((packets_rx % 50) == 0) {
+        char ch[6 * 8];             /* up to 6 channel pulse widths */
+        int off = 0;
+        for (int i = 0; i < PWM_CHANNEL_COUNT; i++) {
+            if (off >= (int)sizeof(ch)) break;
+            off += snprintf(ch + off, sizeof(ch) - (size_t)off, " %u",
+                            servo_us[i]);
+        }
+        ESP_LOGI(TAG, "rx=%lu rssi=%d ch%s", (unsigned long)packets_rx, rssi,
+                 ch);
+    }
+
     /* ACK echoes the DATA packet idx + crc */
     if (send_rx_packet(ACK, p->idx, p->crc) == ESP_OK) {
         acks_sent++;

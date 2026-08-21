@@ -46,7 +46,11 @@ static void print_status(void)
            (unsigned long)espnow_rx_get_crc_errors());
     printf("  acks sent : %lu\n", (unsigned long)espnow_rx_get_acks());
     printf("  rssi      : %d dBm\n", espnow_rx_get_rssi());
-    printf("  ch1..4 us : %u %u %u %u\n", ch[0], ch[1], ch[2], ch[3]);
+    printf("  ch1..%d us :", PWM_CHANNEL_COUNT);
+    for (int i = 0; i < PWM_CHANNEL_COUNT; i++) {
+        printf(" %u", ch[i]);
+    }
+    printf("\n");
 }
 
 static void cli_task(void *arg)
