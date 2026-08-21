@@ -14,6 +14,7 @@
 
 #include "driver/gpio.h"
 #include "esp_log.h"
+#include "esp_mac.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -34,6 +35,12 @@ static void print_status(void)
     const uint16_t *ch = espnow_rx_get_channels();
     printf("\n--- ESP-NOW RX status ---\n");
     printf("  state     : %s\n", espnow_rx_state_str(espnow_rx_state()));
+    printf("  binds     : %u\n", espnow_rx_get_bind_count());
+    const rx_bind_t *binds = espnow_rx_get_binds();
+    for (uint8_t i = 0; i < espnow_rx_get_bind_count(); i++) {
+        printf("    [%u] " MACSTR " ch %u\n", i + 1, MAC2STR(binds[i].mac),
+               binds[i].channel);
+    }
     printf("  packets   : %lu (crc err %lu)\n",
            (unsigned long)espnow_rx_get_packets(),
            (unsigned long)espnow_rx_get_crc_errors());

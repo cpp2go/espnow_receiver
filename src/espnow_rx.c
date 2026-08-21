@@ -36,8 +36,9 @@ typedef struct {
 
 /* ---- state ---- */
 static volatile rx_state_t state = RX_IDLE;
-static rx_bind_t bind;
-static bool have_bind = false;
+static rx_bind_t binds[MAX_BIND_SLOTS]; /* remembered TX pairings */
+static uint8_t bind_count = 0;          /* number of valid slots */
+static uint8_t active_idx = 0xFF;       /* index of the active slot */
 
 static uint16_t servo_us[MAX_OUTPUT_CHANNELS];
 static rx_failsafe_t failsafe;
@@ -51,20 +52,36 @@ static esp_now_peer_info_t tx_peer;
 static QueueHandle_t evt_q;
 static int64_t last_rx_us = 0;
 
-static bool is_broadcast(const uint8_t *mac)
+/* Index of the slot matching mac, or -1 */
+static int8_t find_bind_slot(const uint8_t *mac)
 {
-    for (int i = 0; i < ESPNOW_ETH_ALEN; i++) {
-        if (mac[i] != 0xFF) return false;
+    for (uint8_t i = 0; i < bind_count; i++) {
+        if (memcmp(binds[i].mac, mac, ESPNOW_ETH_ALEN) == 0) {
+            return (int8_t)i;
+        }
     }
-    return true;
+    return -1;
 }
 
-static bool is_zero(const uint8_t *mac)
+/* Remember a TX pairing; reuses an existing slot or appends a new one.
+ * When the memory is full the oldest slot is forgotten. */
+static uint8_t add_bind_slot(const uint8_t *mac, uint8_t channel)
 {
-    for (int i = 0; i < ESPNOW_ETH_ALEN; i++) {
-        if (mac[i] != 0x00) return false;
+    int8_t i = find_bind_slot(mac);
+    if (i >= 0) {
+        binds[i].channel = channel;
+        return (uint8_t)i;
     }
-    return true;
+    if (bind_count < MAX_BIND_SLOTS) {
+        i = bind_count++;
+    } else {
+        memmove(&binds[0], &binds[1],
+                sizeof(rx_bind_t) * (MAX_BIND_SLOTS - 1));
+        i = MAX_BIND_SLOTS - 1;
+    }
+    memcpy(binds[i].mac, mac, ESPNOW_ETH_ALEN);
+    binds[i].channel = channel;
+    return (uint8_t)i;
 }
 
 /* ------------------------------------------------------------------ */
@@ -97,7 +114,11 @@ static esp_err_t send_rx_packet(uint8_t type, uint8_t idx, uint16_t crc)
         /* BIND reply carries its own valid CRC */
         p.crc = rx_packet_crc(&p);
     }
-    return esp_now_send(bind.mac, (const uint8_t *)&p, sizeof(p));
+    if (active_idx >= bind_count) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const rx_bind_t *b = &binds[active_idx];
+    return esp_now_send(b->mac, (const uint8_t *)&p, sizeof(p));
 }
 
 /* ------------------------------------------------------------------ */
@@ -118,13 +139,12 @@ static void handle_bind(const rx_event_t *evt)
         return;
     }
 
-    memcpy(bind.mac, evt->mac, ESPNOW_ETH_ALEN);
-    bind.channel = channel;
-    have_bind = true;
+    uint8_t idx = add_bind_slot(evt->mac, channel);
+    active_idx = idx;
 
-    /* add the TX as a peer so replies can be sent */
+    /* ensure the TX is registered as a peer so replies can be sent */
     memset(&tx_peer, 0, sizeof(tx_peer));
-    memcpy(tx_peer.peer_addr, bind.mac, ESPNOW_ETH_ALEN);
+    memcpy(tx_peer.peer_addr, binds[idx].mac, ESPNOW_ETH_ALEN);
     tx_peer.channel = 0;            /* use current channel */
     tx_peer.ifidx = WIFI_IF_STA;
     tx_peer.encrypt = false;
@@ -136,11 +156,13 @@ static void handle_bind(const rx_event_t *evt)
         return;
     }
 
-    storage_save_bind(&bind);
-    esp_wifi_set_channel(bind.channel, WIFI_SECOND_CHAN_NONE);
+    storage_save_binds(binds, bind_count);
+    esp_wifi_set_channel(binds[idx].channel, WIFI_SECOND_CHAN_NONE);
     last_rx_us = esp_timer_get_time();
     state = RX_BOUND;
-    ESP_LOGI(TAG, "Bound to " MACSTR " channel %d", MAC2STR(bind.mac), bind.channel);
+    ESP_LOGI(TAG, "Bound to " MACSTR " channel %d (slot %u/%u)",
+             MAC2STR(binds[idx].mac), binds[idx].channel, idx + 1,
+             MAX_BIND_SLOTS);
 }
 
 /* ------------------------------------------------------------------ */
@@ -152,16 +174,16 @@ static void handle_data(const rx_event_t *evt)
 
     if (evt->len < (int)sizeof(TXPacket_t)) return;
 
-    /* only accept frames from the bound TX */
-    if (!have_bind || memcmp(evt->mac, bind.mac, ESPNOW_ETH_ALEN) != 0) {
-        return;
-    }
+    /* only accept frames from a remembered TX */
+    int8_t slot = find_bind_slot(evt->mac);
+    if (slot < 0) return;
 
     if (!tx_packet_valid(p)) {
         packets_crc_err++;
         return;
     }
 
+    active_idx = (uint8_t)slot;
     rssi = evt->rssi;
     packets_rx++;
     last_rx_us = esp_timer_get_time();
@@ -221,6 +243,7 @@ static void recv_cb(const esp_now_recv_info_t *info, const uint8_t *data,
 static void rx_task(void *arg)
 {
     rx_event_t evt;
+    uint8_t scan = 0;
 
     for (;;) {
         if (xQueueReceive(evt_q, &evt, pdMS_TO_TICKS(FS_CHECK_MS)) == pdTRUE) {
@@ -234,15 +257,25 @@ static void rx_task(void *arg)
             }
         }
 
-        /* link-loss detection + failsafe */
-        if (have_bind && state != RX_BINDING) {
+        if (state != RX_BINDING &&
+            (active_idx >= bind_count || state == RX_LINK_LOST)) {
+            /* no active TX: sweep the remembered channels until data arrives */
+            if (bind_count > 0) {
+                scan = (scan + 1) % bind_count;
+                esp_wifi_set_channel(binds[scan].channel,
+                                     WIFI_SECOND_CHAN_NONE);
+                last_rx_us = esp_timer_get_time();
+            }
+            continue;
+        }
+
+        /* link-loss detection + failsafe (while locked to a TX) */
+        if (state != RX_BINDING) {
             int64_t now = esp_timer_get_time();
             if (now - last_rx_us > (int64_t)LINK_LOSS_MS * 1000) {
-                if (state != RX_LINK_LOST) {
-                    state = RX_LINK_LOST;
-                    ESP_LOGW(TAG, "Link lost - applying failsafe");
-                    apply_failsafe();
-                }
+                state = RX_LINK_LOST;
+                ESP_LOGW(TAG, "Link lost - applying failsafe");
+                apply_failsafe();
             }
         }
     }
@@ -272,27 +305,29 @@ esp_err_t espnow_rx_init(void)
     bcast.encrypt = false;
     ESP_ERROR_CHECK(esp_now_add_peer(&bcast));
 
-    /* restore a previous pairing, if any */
-    rx_bind_t saved;
-    memset(&saved, 0, sizeof(saved));
-    if (storage_load_bind(&saved) == ESP_OK && saved.channel >= 1 &&
-        saved.channel <= 13 && !is_broadcast(saved.mac) && !is_zero(saved.mac)) {
-        bind = saved;
-        have_bind = true;
-
-        memset(&tx_peer, 0, sizeof(tx_peer));
-        memcpy(tx_peer.peer_addr, bind.mac, ESPNOW_ETH_ALEN);
-        tx_peer.channel = 0;
-        tx_peer.ifidx = WIFI_IF_STA;
-        tx_peer.encrypt = false;
-        esp_now_add_peer(&tx_peer);
-
-        esp_wifi_set_channel(bind.channel, WIFI_SECOND_CHAN_NONE);
-        last_rx_us = esp_timer_get_time();
+    /* restore the remembered TX pairings, if any */
+    uint8_t count = 0;
+    if (storage_load_binds(binds, &count) == ESP_OK && count > 0) {
+        bind_count = count;
+        active_idx = 0xFF;      /* no active TX yet - sweep channels */
+        for (uint8_t i = 0; i < bind_count; i++) {
+            memset(&tx_peer, 0, sizeof(tx_peer));
+            memcpy(tx_peer.peer_addr, binds[i].mac, ESPNOW_ETH_ALEN);
+            tx_peer.channel = 0;
+            tx_peer.ifidx = WIFI_IF_STA;
+            tx_peer.encrypt = false;
+            esp_now_add_peer(&tx_peer);
+        }
+        esp_wifi_set_channel(binds[0].channel, WIFI_SECOND_CHAN_NONE);
         state = RX_BOUND;
-        ESP_LOGI(TAG, "Restored bind to " MACSTR " channel %d",
-                 MAC2STR(bind.mac), bind.channel);
+        ESP_LOGI(TAG, "Restored %u bind(s)", bind_count);
+        for (uint8_t i = 0; i < bind_count; i++) {
+            ESP_LOGI(TAG, "  [%u] " MACSTR " channel %d", i + 1,
+                     MAC2STR(binds[i].mac), binds[i].channel);
+        }
     } else {
+        bind_count = 0;
+        active_idx = 0xFF;
         esp_wifi_set_channel(BIND_CH, WIFI_SECOND_CHAN_NONE);
         state = RX_BINDING;
         ESP_LOGI(TAG, "No bind stored - waiting for TX bind on channel %d",
@@ -324,13 +359,17 @@ void espnow_rx_start_bind(void)
 
 void espnow_rx_reset_bind(void)
 {
-    storage_erase_bind();
-    have_bind = false;
-    memset(&bind, 0, sizeof(bind));
-    esp_now_del_peer(bind.mac);
+    for (uint8_t i = 0; i < bind_count; i++) {
+        esp_now_del_peer(binds[i].mac);
+    }
+    bind_count = 0;
+    active_idx = 0xFF;
+    memset(binds, 0, sizeof(binds));
+    storage_erase_binds();
     esp_wifi_set_channel(BIND_CH, WIFI_SECOND_CHAN_NONE);
     state = RX_BINDING;
-    ESP_LOGW(TAG, "Bind erased - waiting for TX bind on channel %d", BIND_CH);
+    ESP_LOGW(TAG, "Bind memory erased - waiting for TX bind on channel %d",
+             BIND_CH);
 }
 
 rx_state_t espnow_rx_state(void) { return state; }
@@ -347,6 +386,10 @@ const char *espnow_rx_state_str(rx_state_t s)
 }
 
 bool espnow_rx_link_ok(void) { return state == RX_BOUND; }
+
+uint8_t espnow_rx_get_bind_count(void) { return bind_count; }
+
+const rx_bind_t *espnow_rx_get_binds(void) { return binds; }
 
 const uint16_t *espnow_rx_get_channels(void) { return servo_us; }
 

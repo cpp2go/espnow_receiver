@@ -7,7 +7,7 @@ Target board: **WeAct Studio ESP32-C3 Core Board** (ESP32-C3-MINI-1 module, or a
 ## Features
 
 - **ESP-NOW based link** — no Wi-Fi association required; works on a fixed channel
-- **Bind flow** — short press the BOOT button (or send `b` over the CLI) to bind to a transmitter; pairing is stored in NVS and restored on reboot
+- **Bind memory (4 slots)** — remember up to 4 transmitters in NVS and restore them on reboot; the receiver auto-connects to whichever bound TX is active
 - **32 input channels** protocol, mapped to **6 servo PWM outputs** (ESP32-C3 LEDC limit)
 - **CRC-16/ARC validation** on every frame, corrupted packets are dropped
 - **ACK replies** echoing the sequence index + CRC so the TX can detect link quality
@@ -51,7 +51,10 @@ idf.py -p PORT flash monitor
 
 1. Power the receiver; it starts listening for a bind broadcast on **channel 1** (`RX_BINDING`).
 2. Start bind on the TX (EdgeTX openx1 bind). The TX broadcasts a `BIND` packet whose `idx` field carries the working channel.
-3. The receiver replies with a `BIND` ack, saves the pairing in NVS, and switches to the working channel (`RX_BOUND`).
+3. The receiver replies with a `BIND` ack, remembers the TX (up to **4 slots**), and switches to the working channel (`RX_BOUND`).
+4. On reboot the remembered pairings are restored; the receiver sweeps the stored channels and auto-connects to whichever bound TX is active.
+
+When the 4 slots are full, binding a new TX forgets the oldest remembered one.
 
 To re-bind:
 
@@ -59,7 +62,7 @@ To re-bind:
 
 To erase the saved pairing:
 
-- **Long press** (2 s) the BOOT button, or send `r` over the CLI. The receiver then waits for a new bind.
+- **Long press** (2 s) the BOOT button, or send `r` over the CLI. All remembered bindings are erased and the receiver waits for a new bind.
 
 ### CLI
 
@@ -70,7 +73,7 @@ Available on the default console (UART0 / native USB):
 's' status        'h' help
 ```
 
-`status` prints the link state, packet/CRC/ACK counters, RSSI, and the current servo pulse widths.
+`status` prints the link state, remembered bindings, packet/CRC/ACK counters, RSSI, and the current servo pulse widths.
 
 ## How It Works
 

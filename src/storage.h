@@ -8,6 +8,9 @@
 #include "esp_err.h"
 #include "esprc_protocol.h"
 
+/* Number of remembered TX pairings (bind memory slots) */
+#define MAX_BIND_SLOTS 4
+
 /* Bound TX identity */
 typedef struct {
     uint8_t mac[ESPNOW_ETH_ALEN];
@@ -25,9 +28,9 @@ typedef struct {
 
 esp_err_t storage_init(void);
 
-esp_err_t storage_load_bind(rx_bind_t *bind);
-esp_err_t storage_save_bind(const rx_bind_t *bind);
-esp_err_t storage_erase_bind(void);
+esp_err_t storage_load_binds(rx_bind_t *binds, uint8_t *count);
+esp_err_t storage_save_binds(const rx_bind_t *binds, uint8_t count);
+esp_err_t storage_erase_binds(void);
 
 esp_err_t storage_load_failsafe(rx_failsafe_t *fs);
 esp_err_t storage_save_failsafe(const rx_failsafe_t *fs);
