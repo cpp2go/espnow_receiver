@@ -20,7 +20,7 @@
 #define RX_EVT_QUEUE_LEN 8
 #define RX_TASK_STACK 4096
 #define RX_TASK_PRIO 5
-#define RX_TASK_CORE 1
+#define RX_TASK_CORE 0   /* ESP32-C3 is single-core, only core 0 exists */
 #define LINK_LOSS_MS 500
 #define FS_CHECK_MS 50
 

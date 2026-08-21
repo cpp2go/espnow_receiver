@@ -46,16 +46,19 @@ typedef struct {
     uint16_t crc;               /* ACK: echoes the DATA packet idx + crc      */
 } __attribute__((packed)) RXPacket_t;
 
-/* CRC-16/ARC (reflected poly 0xA001) - matches rom/crc.h crc16_le on the TX */
-static inline uint16_t crc16_arc(uint16_t crc, const uint8_t *buf, size_t len)
+/* CRC-16/X-25 (reflected poly 0x8408, init/xorout 0xFFFF) - matches rom/crc.h
+ * crc16_le on the TX: esp_rom_crc16_le inverts the seed, runs the reflected
+ * CCITT (0x8408) table over the data, then inverts the result. */
+static inline uint16_t crc16_le(uint16_t crc, const uint8_t *buf, size_t len)
 {
+    crc = (uint16_t)~crc;
     for (size_t i = 0; i < len; i++) {
         crc ^= buf[i];
         for (int b = 0; b < 8; b++) {
-            crc = (crc & 1) ? (crc >> 1) ^ 0xA001 : (crc >> 1);
+            crc = (crc & 1) ? (crc >> 1) ^ 0x8408 : (crc >> 1);
         }
     }
-    return crc;
+    return (uint16_t)~crc;
 }
 
 /* Validate a TX packet: crc is computed over the whole struct with crc == 0 */
@@ -64,7 +67,7 @@ static inline bool tx_packet_valid(const TXPacket_t *p)
     TXPacket_t copy;
     memcpy(&copy, p, sizeof(copy));
     copy.crc = 0;
-    return crc16_arc(0, (const uint8_t *)&copy, sizeof(copy)) == p->crc;
+    return crc16_le(0, (const uint8_t *)&copy, sizeof(copy)) == p->crc;
 }
 
 /* Compute the CRC field of an RX packet (used for the BIND reply) */
@@ -72,7 +75,7 @@ static inline uint16_t rx_packet_crc(const RXPacket_t *p)
 {
     RXPacket_t copy = *p;
     copy.crc = 0;
-    return crc16_arc(0, (const uint8_t *)&copy, sizeof(copy));
+    return crc16_le(0, (const uint8_t *)&copy, sizeof(copy));
 }
 
 /* Map an EdgeTX channel output (-1024..1024) to a servo pulse width (us) */
